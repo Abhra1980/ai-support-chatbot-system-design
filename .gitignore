@@ -1,0 +1,16 @@
+.DS_Store
+*.swp
+.idea/
+.vscode/
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Local data of the MVP
+*.db
+*.db-wal
+*.db-shm
+.env

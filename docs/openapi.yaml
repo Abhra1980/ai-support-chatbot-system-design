@@ -1,0 +1,2972 @@
+openapi: 3.1.0
+
+info:
+  title: AI Support Chatbot API
+  summary: REST and streaming API of the customer-support chatbot of an online shopping company.
+  version: 1.0.0
+  description: |
+    This file describes the `/api/v1` interface served by `chat-api` behind
+    `api-gateway`. It matches the document `06-api-specification.md` field for
+    field. If the two ever disagree, both must be fixed together.
+
+    **Conventions**
+
+    - Bodies are JSON in UTF-8. Field names are lower case with underscores.
+    - IDs are UUIDs (version 7). Timestamps are ISO 8601 in UTC.
+    - Money is a decimal string in rupees, for example `"1499.00"`.
+    - The `locale` field is `en-IN` or `hi-IN`.
+    - An optional field with no value is sent as `null`. It is not left out.
+    - Lists use cursor paging with the query parameters `limit` and `cursor`.
+    - Every `POST` must carry an `Idempotency-Key` header. A repeated key
+      returns the remembered reply instead of running the request again.
+    - Every reply carries an `X-Request-Id` header.
+    - Errors use `application/problem+json` with the fields `type`, `title`,
+      `status`, `code`, `detail` and `trace_id`.
+    - Clients must ignore fields and stream events they do not recognise.
+
+    **Authentication**
+
+    All endpoints except the two health checks need an OpenID Connect access
+    token from the `identity` service, sent as `Authorization: Bearer <token>`.
+    `web-chat` and `agent-console` use the authorisation-code flow with PKCE.
+    Programs with the `service` role use the client-credentials flow. Access
+    tokens for people live 15 minutes and service tokens 5 minutes. The token
+    must carry the claims `sub`, `roles`, `exp` and `aud`, and `aud` must
+    contain `chat-api`. Each operation names the one role it needs in
+    `x-required-role`. Roles do not include each other.
+
+    **Limits**
+
+    Sending a message is limited to 10 messages per minute per user and to a
+    daily budget of 20,000 tokens and a monthly budget of 3,00,000 tokens
+    (default plan `standard`). Both kinds of limit answer with HTTP 429. Read
+    the `code` field: `rate_limited` comes with a `Retry-After` header,
+    `quota_exceeded` does not. Calls without a valid token are limited to 30
+    per minute per address and then also get `rate_limited`.
+
+    **Versioning**
+
+    The major version is part of the path. New endpoints, new optional request
+    fields, new response fields, new allowed values and new stream event names
+    can be added without a new version. Anything that removes, renames or
+    changes the meaning of a field needs `/api/v2`.
+
+    **Webhooks** are out of scope for version 1.
+
+servers:
+  - url: "https://chat.example.com/api/v1"
+    description: "Placeholder base URL. Each environment (dev, staging, prod) has its own host name."
+
+tags:
+  - name: Customer
+    description: "Endpoints used by web-chat. All need the role customer."
+  - name: Agent
+    description: "Endpoints used by agent-console. All need the role agent."
+  - name: Admin
+    description: "Document endpoints need the role knowledge_admin. Cache, flag and usage endpoints need the role platform_admin."
+  - name: Health
+    description: "Checks for machines. No token is needed and the replies are plain JSON."
+
+security:
+  - bearerAuth: []
+
+paths:
+  /conversations:
+    post:
+      tags: [Customer]
+      operationId: createConversation
+      summary: Start a conversation
+      description: "Creates a new, empty chat thread for the signed-in customer. No AI model is called. On a customer's very first call their row in the users table is created from the sub claim."
+      x-required-role: customer
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateConversationRequest'
+            example:
+              channel: web
+              locale: en-IN
+      responses:
+        '201':
+          description: "The conversation was created."
+          headers:
+            Location:
+              $ref: '#/components/headers/Location'
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Conversation'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    get:
+      tags: [Customer]
+      operationId: listConversations
+      summary: List my conversations
+      description: "Lists the signed-in customer's own conversations, newest activity first."
+      x-required-role: customer
+      parameters:
+        - name: status
+          in: query
+          required: false
+          description: "Show only conversations with this status."
+          schema:
+            type: string
+            enum: [open, handed_off, closed]
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: "A page of conversations."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConversationList'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /conversations/{conversation_id}:
+    get:
+      tags: [Customer]
+      operationId: getConversation
+      summary: Read one conversation
+      description: "Returns one conversation with its current state, including a pending action or an active handover if there is one. The messages are read with a separate call."
+      x-required-role: customer
+      parameters:
+        - $ref: '#/components/parameters/ConversationId'
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: "The conversation."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Conversation'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /conversations/{conversation_id}/messages:
+    get:
+      tags: [Customer]
+      operationId: listMessages
+      summary: Read messages, paged
+      description: |
+        Returns the messages of one conversation, oldest first.
+
+        Unlike other lists, this one always returns a `next_cursor`, even on
+        the last page. Call again later with that cursor to get only the
+        messages added since. While a conversation is `handed_off`, `web-chat`
+        does this every 3 seconds to pick up the human agent's replies.
+      x-required-role: customer
+      parameters:
+        - $ref: '#/components/parameters/ConversationId'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: "A page of messages."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessageList'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags: [Customer]
+      operationId: sendMessage
+      summary: Send a message; the reply streams back
+      description: |
+        Sends one customer message and returns the reply. The call runs the
+        whole request pipeline, stages S1 to S11.
+
+        Send `Accept: text/event-stream` to get the reply as a stream of
+        Server-Sent Events. Send `Accept: application/json` (or no `Accept`
+        header) to wait for the complete reply as one JSON object.
+
+        Behaviour worth knowing:
+
+        - While the conversation is `handed_off` the bot stays silent. The
+          message is passed to the human agent and the reply is a short stream
+          of `meta` (with `route_tier` `T5`), `handoff` and `done`.
+        - Only one reply may be in progress per conversation. A second message
+          sent meanwhile gets `409 conflict`.
+        - To reconnect to a stream, send the same request again with the same
+          `Idempotency-Key` and the `Last-Event-ID` header. The AI model is
+          not called again.
+        - The message and the reply are saved only after personal data has
+          been masked.
+      x-required-role: customer
+      parameters:
+        - $ref: '#/components/parameters/ConversationId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/LastEventId'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SendMessageRequest'
+            example:
+              content: "What is the return policy for electronics?"
+      responses:
+        '200':
+          description: |
+            The reply.
+
+            **As `text/event-stream`** the body is a stream of events. Each
+            event is an `event:` line with the event name, an `id:` line with
+            a counter that starts at 1, and a `data:` line with one JSON
+            object, followed by an empty line.
+
+            | Event | Sent when | Data schema |
+            |---|---|---|
+            | `meta` | the reply starts | `MetaEvent` |
+            | `token` | each piece of text is released | `TokenEvent` |
+            | `tool` | a commerce system is being called | `ToolEvent` |
+            | `action_required` | the customer must confirm something | `ActionRequiredEvent` |
+            | `handoff` | a human handover was opened | `HandoffEvent` |
+            | `done` | the reply is complete | `DoneEvent` |
+            | `error` | something failed after streaming began | `ErrorEvent` |
+
+            Order of events: `meta` is always first. Then any number of `tool`
+            and `token` events. Then at most one `action_required` or one
+            `handoff`. Then exactly one closing event, `done` or `error`, after
+            which the server closes the connection.
+
+            Every `token` event carries text that has already passed the output
+            guardrails.
+
+            Other lines in the stream:
+
+            - `retry: 3000` is sent once at the start. It asks the client to
+              wait 3,000 ms before reconnecting.
+            - `: ping` is a heartbeat comment line. It is sent whenever 15
+              seconds pass without an event. It has no `id` and no data.
+
+            Life of one streamed message: accepted, then streaming, then
+            exactly one of done, error or handed_off. The state and the events
+            sent so far are kept for 10 minutes so that a client can reconnect.
+
+            Reconnecting: send the same body and the same `Idempotency-Key`
+            again, plus `Last-Event-ID` with the `id` of the last event
+            received. The server sends the events after that one and carries
+            on. After 10 minutes the stream is rebuilt from the saved message
+            as `meta`, one `token` with the full text, and `done`.
+
+            **As `application/json`** the body is one `SendMessageResponse`
+            object. There are no `tool` events, and a failure that would have
+            been an `error` event becomes `503 upstream_unavailable`.
+
+            When the flag `streaming.enabled` is `false`, a caller that asks
+            for `text/event-stream` still gets a valid stream, but the whole
+            answer arrives in a single `token` event.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/X-Request-Id'
+            RateLimit-Limit:
+              $ref: '#/components/headers/RateLimit-Limit'
+            RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimit-Remaining'
+            RateLimit-Reset:
+              $ref: '#/components/headers/RateLimit-Reset'
+          content:
+            text/event-stream:
+              schema:
+                $ref: '#/components/schemas/MessageEventStream'
+              examples:
+                policyAnswer:
+                  summary: "A policy answer from tier T3"
+                  value: |
+                    retry: 3000
+
+                    event: meta
+                    id: 1
+                    data: {"message_id":"01940a6e-4b17-7e44-9c7d-3f4a5b6c7d8e","route_tier":"T3","cache_hit":false}
+
+                    event: token
+                    id: 2
+                    data: {"text":"You can return most electronics within 10 days of delivery. "}
+
+                    event: token
+                    id: 3
+                    data: {"text":"The item must be unused and in its original box with all accessories. "}
+
+                    event: token
+                    id: 4
+                    data: {"text":"Once we receive it, the refund goes back to your original payment method within 5 to 7 working days. "}
+
+                    event: token
+                    id: 5
+                    data: {"text":"Would you like help starting a return?"}
+
+                    event: done
+                    id: 6
+                    data: {"finish_reason":"stop","usage":{"prompt_tokens":1480,"completion_tokens":71,"total_tokens":1551}}
+                orderStatus:
+                  summary: "An order-status answer from tier T1 with tool events"
+                  value: |
+                    event: meta
+                    id: 1
+                    data: {"message_id":"01940a6e-9c28-7f55-8d8e-4a5b6c7d8e90","route_tier":"T1","cache_hit":false}
+
+                    event: tool
+                    id: 2
+                    data: {"tool_name":"get_order_status","status":"started"}
+
+                    event: tool
+                    id: 3
+                    data: {"tool_name":"get_order_status","status":"succeeded"}
+
+                    event: token
+                    id: 4
+                    data: {"text":"Your order ORD-10482 (Wireless Mouse) was shipped yesterday. "}
+
+                    event: token
+                    id: 5
+                    data: {"text":"It should reach you in 2 days."}
+
+                    event: done
+                    id: 6
+                    data: {"finish_reason":"stop","usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}
+                refundNeedsConfirmation:
+                  summary: "A refund that waits for the customer to confirm"
+                  value: |
+                    event: meta
+                    id: 1
+                    data: {"message_id":"01940a6f-0a11-7c22-8b33-4d5e6f7a8b9c","route_tier":"T3","cache_hit":false}
+
+                    event: tool
+                    id: 2
+                    data: {"tool_name":"list_recent_orders","status":"started"}
+
+                    event: tool
+                    id: 3
+                    data: {"tool_name":"list_recent_orders","status":"succeeded"}
+
+                    event: tool
+                    id: 4
+                    data: {"tool_name":"check_return_eligibility","status":"started"}
+
+                    event: tool
+                    id: 5
+                    data: {"tool_name":"check_return_eligibility","status":"succeeded"}
+
+                    event: token
+                    id: 6
+                    data: {"text":"Your last order is ORD-10482 (Wireless Mouse, ₹1,499.00). "}
+
+                    event: token
+                    id: 7
+                    data: {"text":"It is inside the return window, so I can refund the full amount to your original payment method. "}
+
+                    event: token
+                    id: 8
+                    data: {"text":"Please confirm to go ahead."}
+
+                    event: action_required
+                    id: 9
+                    data: {"action_id":"01940a6f-0c21-7f55-8d8e-4a5b6c7d8e9f","action_type":"refund","summary":"Refund ₹1,499.00 for order ORD-10482 (Wireless Mouse) to the original payment method.","expires_at":"2025-03-11T09:20:20Z"}
+
+                    event: done
+                    id: 10
+                    data: {"finish_reason":"action_required","usage":{"prompt_tokens":1620,"completion_tokens":58,"total_tokens":1678}}
+                handover:
+                  summary: "A cancellation handed over to a human (tier T5)"
+                  value: |
+                    event: meta
+                    id: 1
+                    data: {"message_id":"01940a6f-1c05-7d44-9e55-6f7a8b9c0d1e","route_tier":"T5","cache_hit":false}
+
+                    event: token
+                    id: 2
+                    data: {"text":"I will connect you with a member of our support team who can help with the cancellation. "}
+
+                    event: token
+                    id: 3
+                    data: {"text":"Please stay on this chat."}
+
+                    event: handoff
+                    id: 4
+                    data: {"handoff_id":"01940a6f-1d32-7a66-9e9f-5b6c7d8e9fa0","reason_code":"cancel_order","queue_position":2}
+
+                    event: done
+                    id: 5
+                    data: {"finish_reason":"handoff","usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}
+                failureAfterStart:
+                  summary: "A failure after the stream began"
+                  value: |
+                    event: meta
+                    id: 1
+                    data: {"message_id":"01940a70-0b16-7e55-8f66-7a8b9c0d1e2f","route_tier":"T4","cache_hit":false}
+
+                    : ping
+
+                    : ping
+
+                    event: error
+                    id: 2
+                    data: {"code":"upstream_unavailable","message":"Sorry, I could not finish that answer. Please try again, or ask to talk to a person."}
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SendMessageResponse'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/InputBlocked'
+        '429':
+          $ref: '#/components/responses/RateLimitedOrQuotaExceeded'
+        '503':
+          $ref: '#/components/responses/UpstreamUnavailable'
+
+  /conversations/{conversation_id}/handoff:
+    post:
+      tags: [Customer]
+      operationId: requestHandoff
+      summary: Ask for a human
+      description: "Opens a handover to a human agent with the reason code user_request. The conversation status becomes handed_off and the event handoff.requested is published. Uses no AI tokens, so it still works when the token budget is used up."
+      x-required-role: customer
+      parameters:
+        - $ref: '#/components/parameters/ConversationId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HandoffRequest'
+            example:
+              note: "The box arrived damaged and I would like to talk to someone."
+      responses:
+        '200':
+          description: "This conversation already has a queued or claimed handover. The body is that handover."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Handoff'
+        '201':
+          description: "A new handover was opened."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Handoff'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /conversations/{conversation_id}/actions/{action_id}/confirm:
+    post:
+      tags: [Customer]
+      operationId: confirmAction
+      summary: Confirm a pending action such as a refund
+      description: |
+        The customer says yes to an action the bot proposed. Only now does the
+        action really happen.
+
+        Two safety nets stop a double refund. The `Idempotency-Key` header
+        makes a double click or a network retry return the remembered reply.
+        And each pending action has its own key in
+        `pending_actions.idempotency_key`, which is passed to the Payments and
+        Refunds Service, so a retry can never create a second refund.
+
+        If the Payments and Refunds Service cannot be reached the reply is
+        `503 upstream_unavailable`, nothing happens, and the action goes back
+        to `awaiting_confirmation` so it can be confirmed again until it
+        expires.
+      x-required-role: customer
+      parameters:
+        - $ref: '#/components/parameters/ConversationId'
+        - $ref: '#/components/parameters/ActionId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: "The action was carried out, or the commerce system gave a definite no. Check action.status, which is executed or failed."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActionResult'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/UpstreamUnavailable'
+
+  /conversations/{conversation_id}/actions/{action_id}/cancel:
+    post:
+      tags: [Customer]
+      operationId: cancelAction
+      summary: Cancel a pending action
+      description: "The customer says no to an action the bot proposed. Nothing is sent to the Payments and Refunds Service. An action nobody confirms or cancels becomes expired by itself at expires_at."
+      x-required-role: customer
+      parameters:
+        - $ref: '#/components/parameters/ConversationId'
+        - $ref: '#/components/parameters/ActionId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: "The action is now cancelled."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActionResult'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /messages/{message_id}/feedback:
+    post:
+      tags: [Customer]
+      operationId: sendFeedback
+      summary: Thumbs up or down
+      description: "Records whether a bot reply helped. One rating per customer per message. Sending again replaces the earlier rating. Only messages with the role assistant can be rated."
+      x-required-role: customer
+      parameters:
+        - $ref: '#/components/parameters/MessageId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FeedbackRequest'
+            example:
+              rating: up
+      responses:
+        '200':
+          description: "The customer changed an earlier rating. The body is the updated feedback."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Feedback'
+        '201':
+          description: "The first rating for this message."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Feedback'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /me/usage:
+    get:
+      tags: [Customer]
+      operationId: getMyUsage
+      summary: My usage against my limits
+      description: "Shows how much of the daily and monthly token budget the signed-in customer has used. Read live from the Redis quota counters."
+      x-required-role: customer
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: "The usage of the signed-in customer."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Usage'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /agent/handoffs:
+    get:
+      tags: [Agent]
+      operationId: listHandoffs
+      summary: List the handover queue
+      description: "Lists handovers, most urgent first and, within the same priority, longest-waiting first."
+      x-required-role: agent
+      parameters:
+        - name: status
+          in: query
+          required: false
+          description: "Show only handovers with this status."
+          schema:
+            type: string
+            enum: [queued, claimed, resolved, abandoned]
+            default: queued
+        - name: assigned_to
+          in: query
+          required: false
+          description: "The value me shows only handovers the caller has claimed."
+          schema:
+            type: string
+            enum: [me]
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: "A page of handovers."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HandoffList'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /agent/handoffs/{handoff_id}/claim:
+    post:
+      tags: [Agent]
+      operationId: claimHandoff
+      summary: Take a handover
+      description: "An agent takes one handover from the queue. From now on only this agent can read and answer it. If two agents claim at the same moment exactly one wins and the other gets 409 conflict. The event handoff.updated is published."
+      x-required-role: agent
+      parameters:
+        - $ref: '#/components/parameters/HandoffId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: "The handover now belongs to the caller."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Handoff'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /agent/handoffs/{handoff_id}/messages:
+    post:
+      tags: [Agent]
+      operationId: sendAgentMessage
+      summary: Reply to the customer
+      description: "The agent sends a message to the customer. It is saved in the same conversation with the role agent, after personal data has been masked. No AI model is involved. Only the agent who claimed the handover may call this."
+      x-required-role: agent
+      parameters:
+        - $ref: '#/components/parameters/HandoffId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AgentMessageRequest'
+            example:
+              content: "Hello, this is Meera from the support team. I can cancel order ORD-10517 for you. Shall I go ahead?"
+      responses:
+        '201':
+          description: "The message was saved."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Message'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /agent/handoffs/{handoff_id}/resolve:
+    post:
+      tags: [Agent]
+      operationId: resolveHandoff
+      summary: Close a handover
+      description: "The agent marks the handover as finished. By default the conversation goes back to the bot with the status open. The event handoff.updated is published. Only the agent who claimed the handover may call this."
+      x-required-role: agent
+      parameters:
+        - $ref: '#/components/parameters/HandoffId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResolveHandoffRequest'
+            example:
+              resolution_note: "Order ORD-10517 cancelled before dispatch. Customer informed."
+              close_conversation: false
+      responses:
+        '200':
+          description: "The handover is resolved."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Handoff'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /agent/handoffs/{handoff_id}/events:
+    get:
+      tags: [Agent]
+      operationId: streamHandoffEvents
+      summary: Live event stream for one handover
+      description: |
+        Gives `agent-console` the conversation so far and then every new
+        message as it arrives, over one Server-Sent Events stream. Only the
+        agent who claimed the handover may open it.
+
+        When the stream opens, the server first sends one `message.created`
+        event for every message already in the conversation, oldest first.
+        Then it stays open and sends new events live. The stream closes by
+        itself after a `handoff.updated` event whose status is `resolved` or
+        `abandoned`.
+
+        The wire format is the same as for the send-message stream: `event:`,
+        `id:` and `data:` lines, a `: ping` heartbeat comment whenever 15
+        seconds pass without an event, and reconnecting with `Last-Event-ID`.
+        The `event:` line carries the `event_type`. The `data:` line carries
+        one `AgentEvent` object.
+      x-required-role: agent
+      parameters:
+        - $ref: '#/components/parameters/HandoffId'
+        - $ref: '#/components/parameters/LastEventId'
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: "A stream of AgentEvent objects that stays open."
+          content:
+            text/event-stream:
+              schema:
+                $ref: '#/components/schemas/AgentEventStream'
+              example: |
+                retry: 3000
+
+                event: message.created
+                id: 1
+                data: {"event_id":"01940a6f-7e93-7fb7-9d4e-a0b1c2d3e4f7","event_type":"message.created","occurred_at":"2025-03-11T09:11:58Z","trace_id":"2b7d9c1e4f6a4b8c9d0e1f2a3b4c5d6e","data":{"id":"01940a6f-1b04-7c33-8d44-5e6f7a8b9c0d","conversation_id":"01940a6e-3f10-7c21-9a5b-1d2e3f4a5b6c","seq":7,"role":"user","content":"I want to cancel my order ORD-10517","intent":null,"route_tier":null,"cache_hit":false,"latency_ms":null,"ttft_ms":null,"sources":[],"created_at":"2025-03-11T09:11:58Z"}}
+
+                : ping
+
+                event: handoff.updated
+                id: 2
+                data: {"event_id":"01940a6f-8fa4-7ac8-8e5f-b1c2d3e4f5a8","event_type":"handoff.updated","occurred_at":"2025-03-11T09:21:40Z","trace_id":"6e5d4c3b2a1f4e0d9c8b7a6f5e4d3c2b","data":{"id":"01940a6f-1d32-7a66-9e9f-5b6c7d8e9fa0","conversation_id":"01940a6e-3f10-7c21-9a5b-1d2e3f4a5b6c","reason_code":"cancel_order","priority":"high","status":"resolved","queue_position":null,"assigned_agent_id":"0193f001-6b76-7eaa-b2d3-9fa0b1c2d3e4","summary":"Customer wants to cancel order ORD-10517. The order has not shipped yet. No refund has been discussed.","queued_at":"2025-03-11T09:12:00Z","claimed_at":"2025-03-11T09:13:05Z","resolved_at":"2025-03-11T09:21:40Z"}}
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /admin/documents:
+    get:
+      tags: [Admin]
+      operationId: listDocuments
+      summary: List documents
+      description: "Lists the knowledge documents, ordered by title. Versions are not included."
+      x-required-role: knowledge_admin
+      parameters:
+        - name: doc_type
+          in: query
+          required: false
+          description: "Show only documents of this type."
+          schema:
+            type: string
+            enum: [policy, faq, guide]
+        - name: locale
+          in: query
+          required: false
+          description: "Show only documents in this language."
+          schema:
+            $ref: '#/components/schemas/Locale'
+        - name: status
+          in: query
+          required: false
+          description: "Show draft, active or archived documents."
+          schema:
+            type: string
+            enum: [draft, active, archived]
+            default: active
+        - name: q
+          in: query
+          required: false
+          description: "Show only documents whose title contains this text."
+          schema:
+            type: string
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: "A page of documents."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentList'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [Admin]
+      operationId: createDocument
+      summary: Upload a new document
+      description: |
+        Adds a new knowledge document and its first file.
+
+        The upload is quick and the indexing happens in the background. The
+        file goes to `object-store`. One database transaction writes the
+        `documents` row, the `document_versions` row and an `outbox_events`
+        row. `cdc-connector` then publishes `kb.document.changed` and
+        `ingestion-worker` does the indexing. Read the document again to
+        watch `ingest_status` move from `pending` to `indexed`.
+      x-required-role: knowledge_admin
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/DocumentUpload'
+      responses:
+        '201':
+          description: "The file is stored and indexing has been queued."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentDetail'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /admin/documents/{document_id}:
+    get:
+      tags: [Admin]
+      operationId: getDocument
+      summary: Read one document and its versions
+      description: "Returns one document with all its versions, newest first."
+      x-required-role: knowledge_admin
+      parameters:
+        - $ref: '#/components/parameters/DocumentId'
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: "The document and its versions."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentDetail'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      tags: [Admin]
+      operationId: uploadDocumentVersion
+      summary: Upload a new version
+      description: |
+        Replaces the content of an existing document with a new file.
+
+        The old version keeps answering until the new one is indexed. Only
+        chunks whose hash changed are embedded again. When indexing finishes,
+        `cache.invalidate` is published and every saved answer built from this
+        document is cleared.
+
+        Safe to repeat: if the uploaded file has the same `checksum_sha256` as
+        the newest version, no new version is created and the current state is
+        returned. So no `Idempotency-Key` is needed.
+      x-required-role: knowledge_admin
+      parameters:
+        - $ref: '#/components/parameters/DocumentId'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/DocumentVersionUpload'
+      responses:
+        '200':
+          description: "The new version is stored and indexing has been queued."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentDetail'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+    delete:
+      tags: [Admin]
+      operationId: archiveDocument
+      summary: Archive a document
+      description: "Takes a document out of use. Nothing is erased. The document becomes archived, its chunks are marked as not active and the saved answers built from it are cleared. Archiving an already archived document also returns 200."
+      x-required-role: knowledge_admin
+      parameters:
+        - $ref: '#/components/parameters/DocumentId'
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: "The document is archived."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Document'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /admin/documents/{document_id}/reindex:
+    post:
+      tags: [Admin]
+      operationId: reindexDocument
+      summary: Force re-indexing
+      description: "Indexes the current version again from the original file, embedding every chunk even if its hash did not change. The existing chunks keep answering until the new ones are ready."
+      x-required-role: knowledge_admin
+      parameters:
+        - $ref: '#/components/parameters/DocumentId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReindexRequest'
+            example:
+              reason: "Search results for this policy looked incomplete."
+      responses:
+        '202':
+          description: "The job is queued. The body is the version being indexed."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentVersion'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /admin/cache/stats:
+    get:
+      tags: [Admin]
+      operationId: getCacheStats
+      summary: Cache size and hit rate
+      description: "Shows how well the semantic cache is working over a chosen period."
+      x-required-role: platform_admin
+      parameters:
+        - name: window
+          in: query
+          required: false
+          description: "The period to count over."
+          schema:
+            type: string
+            enum: ["1h", "24h", "7d"]
+            default: "24h"
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: "The cache statistics."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CacheStats'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /admin/cache/invalidate:
+    post:
+      tags: [Admin]
+      operationId: invalidateCache
+      summary: Clear cache entries
+      description: "Removes saved answers by hand. The endpoint publishes a cache.invalidate event and async-worker does the clearing a moment later."
+      x-required-role: platform_admin
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CacheInvalidateRequest'
+            example:
+              target: document
+              document_id: "01940a10-2e43-7b77-8fa0-6c7d8e9fa0b1"
+              reason: "A customer reported an outdated answer about electronics returns."
+      responses:
+        '202':
+          description: "The clearing job is queued."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CacheInvalidateAccepted'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /admin/flags:
+    get:
+      tags: [Admin]
+      operationId: listFlags
+      summary: Read feature flags
+      description: "Lists every feature flag with its current value, ordered by key. The list is short and fixed, so it is not paged."
+      x-required-role: platform_admin
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: "All feature flags."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FeatureFlagList'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /admin/flags/{key}:
+    put:
+      tags: [Admin]
+      operationId: updateFlag
+      summary: Change one flag
+      description: "Changes the value of one feature flag. A change takes up to 30 seconds to reach every server, because each one keeps a copy of the flags for 30 seconds. Flags cannot be created through the API."
+      x-required-role: platform_admin
+      parameters:
+        - $ref: '#/components/parameters/FlagKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateFlagRequest'
+            example:
+              value: 0.92
+              reason: "Too many near matches between furniture and electronics questions."
+      responses:
+        '200':
+          description: "The flag was changed."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FeatureFlag'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /admin/usage:
+    get:
+      tags: [Admin]
+      operationId: getUsageSummary
+      summary: Usage and spend summary
+      description: "Shows how many messages were handled, how many tokens were used and what they cost, against the monthly AI budget."
+      x-required-role: platform_admin
+      parameters:
+        - name: from
+          in: query
+          required: false
+          description: "First day to include. Default is 6 days before the to parameter."
+          schema:
+            type: string
+            format: date
+          example: "2025-03-10"
+        - name: to
+          in: query
+          required: false
+          description: "Last day to include. Default is today. The range may cover at most 92 days."
+          schema:
+            type: string
+            format: date
+          example: "2025-03-11"
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: "The usage summary."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminUsage'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /healthz:
+    get:
+      tags: [Health]
+      operationId: getHealth
+      summary: The service process is alive
+      description: "Answers whether the process is running at all. Touches no database and no other service."
+      x-required-role: none
+      security: []
+      responses:
+        '200':
+          description: "The process is running."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+              example:
+                status: ok
+
+  /readyz:
+    get:
+      tags: [Health]
+      operationId: getReadiness
+      summary: The service can reach its dependencies
+      description: "Answers whether this copy of the service can do real work right now. It checks postgres, redis, vector-db, kafka and model-gateway. It does not test the outside AI providers."
+      x-required-role: none
+      security: []
+      responses:
+        '200':
+          description: "Every dependency answered."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Readiness'
+              example:
+                status: ready
+                checks:
+                  postgres: ok
+                  redis: ok
+                  vector-db: ok
+                  kafka: ok
+                  model-gateway: ok
+        '503':
+          description: "At least one dependency did not answer. The body is plain JSON, not the problem format, and shows which one."
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Readiness'
+              example:
+                status: not_ready
+                checks:
+                  postgres: ok
+                  redis: fail
+                  vector-db: ok
+                  kafka: ok
+                  model-gateway: ok
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: "OpenID Connect access token issued by the identity service. Required claims are sub, roles, exp and aud."
+
+  parameters:
+    ConversationId:
+      name: conversation_id
+      in: path
+      required: true
+      description: "ID of the conversation."
+      schema:
+        type: string
+        format: uuid
+      example: "01940a6e-3f10-7c21-9a5b-1d2e3f4a5b6c"
+    ActionId:
+      name: action_id
+      in: path
+      required: true
+      description: "ID of the pending action, taken from the action_required event."
+      schema:
+        type: string
+        format: uuid
+      example: "01940a6f-0c21-7f55-8d8e-4a5b6c7d8e9f"
+    MessageId:
+      name: message_id
+      in: path
+      required: true
+      description: "ID of the bot reply, taken from the meta event."
+      schema:
+        type: string
+        format: uuid
+      example: "01940a6e-4b17-7e44-9c7d-3f4a5b6c7d8e"
+    HandoffId:
+      name: handoff_id
+      in: path
+      required: true
+      description: "ID of the handover."
+      schema:
+        type: string
+        format: uuid
+      example: "01940a6f-1d32-7a66-9e9f-5b6c7d8e9fa0"
+    DocumentId:
+      name: document_id
+      in: path
+      required: true
+      description: "ID of the knowledge document."
+      schema:
+        type: string
+        format: uuid
+      example: "01940a10-2e43-7b77-8fa0-6c7d8e9fa0b1"
+    FlagKey:
+      name: key
+      in: path
+      required: true
+      description: "Name of the feature flag."
+      schema:
+        type: string
+      example: cache.semantic.threshold
+    Limit:
+      name: limit
+      in: query
+      required: false
+      description: "How many items to return. From 1 to 100."
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    Cursor:
+      name: cursor
+      in: query
+      required: false
+      description: "The next_cursor value from the previous page. Leave it out for the first page."
+      schema:
+        type: string
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: "A fresh random key for each new action: a UUID or any random string of 16 to 64 characters. Reuse the same key only when retrying the same action. A missing key gets 400 validation_error. The same key with a different body, user or endpoint gets 409 conflict. Keys are remembered for 24 hours."
+      schema:
+        type: string
+        minLength: 16
+        maxLength: 64
+      example: "5d2c7b1a-9e8f-4a3b-b6c5-d4e3f2a1b0c9"
+    RequestId:
+      name: X-Request-Id
+      in: header
+      required: false
+      description: "The client's own ID for this call. If it is missing, api-gateway creates one. It is echoed on the reply."
+      schema:
+        type: string
+      example: "c0a8f1e2-3b4d-4c5e-9f60-718293a4b5c6"
+    LastEventId:
+      name: Last-Event-ID
+      in: header
+      required: false
+      description: "Only when reconnecting to a stream. The id of the last event the client received. The server sends only the events after it."
+      schema:
+        type: integer
+        minimum: 1
+      example: 3
+
+  headers:
+    X-Request-Id:
+      description: "ID of this HTTP call. Echoed from the request, or created by api-gateway."
+      schema:
+        type: string
+    Location:
+      description: "Path of the resource that was created."
+      schema:
+        type: string
+    RateLimit-Limit:
+      description: "How many messages are allowed per minute."
+      schema:
+        type: integer
+    RateLimit-Remaining:
+      description: "How many messages are left in the current minute."
+      schema:
+        type: integer
+    RateLimit-Reset:
+      description: "Seconds until the count starts again."
+      schema:
+        type: integer
+    Retry-After:
+      description: "Sent only with the code rate_limited. Seconds to wait before trying again."
+      schema:
+        type: integer
+    WWW-Authenticate:
+      description: "Tells the client that a bearer token is needed."
+      schema:
+        type: string
+
+  schemas:
+    Locale:
+      type: string
+      description: "Language of a conversation or a document."
+      enum: [en-IN, hi-IN]
+
+    Intent:
+      type: string
+      description: "What the customer is trying to do."
+      enum:
+        - greeting
+        - thanks
+        - goodbye
+        - order_status
+        - order_history
+        - product_price
+        - policy_question
+        - how_to
+        - return_eligibility
+        - refund_request
+        - refund_complex
+        - cancel_order
+        - dispute
+        - human_request
+        - complaint
+        - out_of_scope
+
+    RouteTier:
+      type: string
+      description: "The routing tier that produced a reply. T2 only sorts a message and passes it on, so it never appears on a reply. For a cache hit the tier of the intent is reported, which is T3 for both cacheable intents."
+      enum: [T0, T1, T2, T3, T4, T5]
+
+    ErrorCode:
+      type: string
+      description: "Our own short error code. Client code should switch on this field."
+      enum:
+        - validation_error
+        - unauthenticated
+        - forbidden
+        - not_found
+        - conflict
+        - input_blocked
+        - rate_limited
+        - quota_exceeded
+        - upstream_unavailable
+
+    HandoffReasonCode:
+      type: string
+      description: "Why a handover was opened."
+      enum:
+        - cancel_order
+        - dispute
+        - user_request
+        - negative_sentiment
+        - low_confidence
+        - policy_limit
+        - guardrail
+
+    ToolName:
+      type: string
+      description: "A tool of the tools module that calls a commerce system."
+      enum:
+        - get_order_status
+        - list_recent_orders
+        - get_product_price
+        - check_return_eligibility
+        - create_refund_request
+        - request_human_handoff
+
+    FinishReason:
+      type: string
+      description: "Why a reply finished. stop means the answer is complete. length means it hit the 600-token reply limit. action_required means it waits for the customer to confirm. handoff means a human takes over. content_filtered means the output guardrail held back the rest."
+      enum: [stop, length, action_required, handoff, content_filtered]
+
+    TokenUsage:
+      type: object
+      description: "The AI tokens one reply cost the customer's budget. All zero for cache hits, fixed replies and tool-only replies."
+      required: [prompt_tokens, completion_tokens, total_tokens]
+      properties:
+        prompt_tokens:
+          type: integer
+          minimum: 0
+        completion_tokens:
+          type: integer
+          minimum: 0
+        total_tokens:
+          type: integer
+          minimum: 0
+
+    Problem:
+      type: object
+      description: "The error body. Sent with the content type application/problem+json."
+      required: [type, title, status, code, detail, trace_id]
+      properties:
+        type:
+          type: string
+          format: uri
+          description: "An address that names the kind of problem."
+        title:
+          type: string
+          description: "A short name for the problem, the same every time."
+        status:
+          type: integer
+          description: "The HTTP status code, repeated in the body."
+        code:
+          $ref: '#/components/schemas/ErrorCode'
+        detail:
+          type: string
+          description: "A sentence about this one case. Safe to show to the user. It never contains personal data."
+        trace_id:
+          type: string
+          description: "The ID to quote when asking the engineering team for help."
+      examples:
+        - type: "https://chat.example.com/problems/not_found"
+          title: Not found
+          status: 404
+          code: not_found
+          detail: "No conversation with this ID exists for the signed-in user."
+          trace_id: "b1e4a7d0c3f6492c8e5b2a9d6c3f0e7b"
+
+    CreateConversationRequest:
+      type: object
+      description: "The whole body is optional."
+      properties:
+        channel:
+          type: string
+          enum: [web, mobile_app]
+          default: web
+          description: "Where the chat happens."
+        locale:
+          $ref: '#/components/schemas/Locale'
+
+    Conversation:
+      type: object
+      description: "One chat thread."
+      required:
+        - id
+        - user_id
+        - channel
+        - status
+        - locale
+        - started_at
+        - last_message_at
+        - pending_action
+        - active_handoff
+      properties:
+        id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+          description: "The customer who owns the conversation."
+        channel:
+          type: string
+          enum: [web, mobile_app]
+        status:
+          type: string
+          enum: [open, handed_off, closed]
+          description: "open means the bot is answering. handed_off means a human is answering."
+        locale:
+          $ref: '#/components/schemas/Locale'
+        started_at:
+          type: string
+          format: date-time
+        last_message_at:
+          type: [string, "null"]
+          format: date-time
+          description: "When the newest message was added. Null for an empty thread."
+        pending_action:
+          description: "The action that is waiting for the customer to confirm, if there is one."
+          oneOf:
+            - $ref: '#/components/schemas/PendingAction'
+            - type: "null"
+        active_handoff:
+          description: "The handover that is queued or claimed, if there is one."
+          oneOf:
+            - $ref: '#/components/schemas/Handoff'
+            - type: "null"
+      examples:
+        - id: "01940a6e-3f10-7c21-9a5b-1d2e3f4a5b6c"
+          user_id: "0193f000-5a65-7d99-a1c2-8e9fa0b1c2d3"
+          channel: web
+          status: open
+          locale: en-IN
+          started_at: "2025-03-11T09:00:05Z"
+          last_message_at: null
+          pending_action: null
+          active_handoff: null
+
+    ConversationList:
+      type: object
+      required: [data, next_cursor, has_more]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Conversation'
+        next_cursor:
+          type: [string, "null"]
+          description: "Pass this as cursor to get the next page. Null when there is nothing more."
+        has_more:
+          type: boolean
+
+    SourceRef:
+      type: object
+      description: "A knowledge document an answer was built from."
+      required: [document_id, title]
+      properties:
+        document_id:
+          type: string
+          format: uuid
+        title:
+          type: string
+
+    Message:
+      type: object
+      description: "One message in a thread."
+      required:
+        - id
+        - conversation_id
+        - seq
+        - role
+        - content
+        - intent
+        - route_tier
+        - cache_hit
+        - latency_ms
+        - ttft_ms
+        - sources
+        - created_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        conversation_id:
+          type: string
+          format: uuid
+        seq:
+          type: integer
+          minimum: 1
+          description: "Position in the thread, starting at 1."
+        role:
+          type: string
+          enum: [user, assistant, agent, system]
+          description: "Who wrote it. user is the customer, assistant is the bot, agent is a human agent, system is a notice."
+        content:
+          type: string
+          description: "The text. Personal data is already masked."
+        intent:
+          description: "On bot replies, what the customer was trying to do. Null on other messages."
+          oneOf:
+            - $ref: '#/components/schemas/Intent'
+            - type: "null"
+        route_tier:
+          description: "On bot replies, the tier that produced the answer. Null on other messages."
+          oneOf:
+            - $ref: '#/components/schemas/RouteTier'
+            - type: "null"
+        cache_hit:
+          type: boolean
+          description: "True when the reply came from the semantic cache."
+        latency_ms:
+          type: [integer, "null"]
+          description: "On bot replies, the full reply time in milliseconds."
+        ttft_ms:
+          type: [integer, "null"]
+          description: "On bot replies, the time until the first word in milliseconds. Null when the reply was not streamed."
+        sources:
+          type: array
+          description: "The knowledge documents the answer was built from. Empty when there are none."
+          items:
+            $ref: '#/components/schemas/SourceRef'
+        created_at:
+          type: string
+          format: date-time
+      examples:
+        - id: "01940a6e-4b17-7e44-9c7d-3f4a5b6c7d8e"
+          conversation_id: "01940a6e-3f10-7c21-9a5b-1d2e3f4a5b6c"
+          seq: 2
+          role: assistant
+          content: "You can return most electronics within 10 days of delivery. The item must be unused and in its original box with all accessories. Once we receive it, the refund goes back to your original payment method within 5 to 7 working days. Would you like help starting a return?"
+          intent: policy_question
+          route_tier: T3
+          cache_hit: false
+          latency_ms: 2140
+          ttft_ms: 640
+          sources:
+            - document_id: "01940a10-2e43-7b77-8fa0-6c7d8e9fa0b1"
+              title: "Returns Policy - Electronics"
+          created_at: "2025-03-11T09:01:12Z"
+
+    MessageList:
+      type: object
+      required: [data, next_cursor, has_more]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Message'
+        next_cursor:
+          type: [string, "null"]
+          description: "This list always returns a cursor, even on the last page, so a client can ask later for only the messages added since."
+        has_more:
+          type: boolean
+
+    SendMessageRequest:
+      type: object
+      required: [content]
+      properties:
+        content:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          description: "The customer's message, 1 to 2,000 characters."
+      examples:
+        - content: "What is the return policy for electronics?"
+
+    SendMessageResponse:
+      type: object
+      description: "The complete reply as one JSON object, for callers that do not stream."
+      required: [message, finish_reason, usage, action_required, handoff]
+      properties:
+        message:
+          $ref: '#/components/schemas/Message'
+        finish_reason:
+          $ref: '#/components/schemas/FinishReason'
+        usage:
+          $ref: '#/components/schemas/TokenUsage'
+        action_required:
+          description: "The data of the action_required event, when the customer must confirm something."
+          oneOf:
+            - $ref: '#/components/schemas/ActionRequiredEvent'
+            - type: "null"
+        handoff:
+          description: "The data of the handoff event, when a handover was opened."
+          oneOf:
+            - $ref: '#/components/schemas/HandoffEvent'
+            - type: "null"
+
+    PendingAction:
+      type: object
+      description: "Something the bot is ready to do, waiting for a yes from the customer."
+      required:
+        - id
+        - conversation_id
+        - action_type
+        - summary
+        - amount_inr
+        - status
+        - expires_at
+        - reference
+        - created_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        conversation_id:
+          type: string
+          format: uuid
+        action_type:
+          type: string
+          enum: [refund]
+          description: "The kind of action. In version 1 the only value is refund."
+        summary:
+          type: string
+          description: "One sentence that says exactly what will happen. Show it next to the Confirm button."
+        amount_inr:
+          type: [string, "null"]
+          description: "The amount in rupees as a decimal string, when the action involves money."
+        status:
+          type: string
+          enum:
+            - awaiting_confirmation
+            - confirmed
+            - cancelled
+            - expired
+            - executed
+            - failed
+        expires_at:
+          type: string
+          format: date-time
+          description: "After this moment the action can no longer be confirmed. It is 15 minutes after creation."
+        reference:
+          type: [string, "null"]
+          description: "The reference given by the Payments and Refunds Service once the action is executed."
+        created_at:
+          type: string
+          format: date-time
+      examples:
+        - id: "01940a6f-0c21-7f55-8d8e-4a5b6c7d8e9f"
+          conversation_id: "01940a6e-3f10-7c21-9a5b-1d2e3f4a5b6c"
+          action_type: refund
+          summary: "Refund ₹1,499.00 for order ORD-10482 (Wireless Mouse) to the original payment method."
+          amount_inr: "1499.00"
+          status: awaiting_confirmation
+          expires_at: "2025-03-11T09:20:20Z"
+          reference: null
+          created_at: "2025-03-11T09:05:20Z"
+
+    ActionResult:
+      type: object
+      description: "Reply of the confirm and cancel endpoints."
+      required: [action, message]
+      properties:
+        action:
+          $ref: '#/components/schemas/PendingAction'
+        message:
+          $ref: '#/components/schemas/Message'
+
+    HandoffRequest:
+      type: object
+      description: "The whole body is optional."
+      properties:
+        note:
+          type: string
+          maxLength: 500
+          description: "A few words for the agent."
+
+    Handoff:
+      type: object
+      description: "A handover to a human agent."
+      required:
+        - id
+        - conversation_id
+        - reason_code
+        - priority
+        - status
+        - queue_position
+        - assigned_agent_id
+        - summary
+        - queued_at
+        - claimed_at
+        - resolved_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        conversation_id:
+          type: string
+          format: uuid
+        reason_code:
+          $ref: '#/components/schemas/HandoffReasonCode'
+        priority:
+          type: string
+          enum: [urgent, high, normal]
+          description: "The database stores these as 1, 2 and 3. Disputes and guardrail cases are urgent, cancellations and upset customers are high, everything else is normal."
+        status:
+          type: string
+          enum: [queued, claimed, resolved, abandoned]
+          description: "queued means waiting. claimed means an agent has it. resolved means finished. abandoned means the customer left before it was finished."
+        queue_position:
+          type: [integer, "null"]
+          description: "Place in the queue while queued. 1 means next. Null in every other status."
+        assigned_agent_id:
+          type: [string, "null"]
+          format: uuid
+          description: "The agent who claimed it."
+        summary:
+          type: [string, "null"]
+          description: "A short summary of the chat so far, written for the agent."
+        queued_at:
+          type: string
+          format: date-time
+        claimed_at:
+          type: [string, "null"]
+          format: date-time
+        resolved_at:
+          type: [string, "null"]
+          format: date-time
+      examples:
+        - id: "01940a6f-1d32-7a66-9e9f-5b6c7d8e9fa0"
+          conversation_id: "01940a6e-3f10-7c21-9a5b-1d2e3f4a5b6c"
+          reason_code: cancel_order
+          priority: high
+          status: claimed
+          queue_position: null
+          assigned_agent_id: "0193f001-6b76-7eaa-b2d3-9fa0b1c2d3e4"
+          summary: "Customer wants to cancel order ORD-10517. The order has not shipped yet. No refund has been discussed."
+          queued_at: "2025-03-11T09:12:00Z"
+          claimed_at: "2025-03-11T09:13:05Z"
+          resolved_at: null
+
+    HandoffList:
+      type: object
+      required: [data, next_cursor, has_more]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Handoff'
+        next_cursor:
+          type: [string, "null"]
+        has_more:
+          type: boolean
+
+    AgentMessageRequest:
+      type: object
+      required: [content]
+      properties:
+        content:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          description: "The agent's message, 1 to 2,000 characters."
+
+    ResolveHandoffRequest:
+      type: object
+      description: "The whole body is optional."
+      properties:
+        resolution_note:
+          type: string
+          maxLength: 1000
+          description: "What was done. Kept for our records, not shown to the customer."
+        close_conversation:
+          type: boolean
+          default: false
+          description: "false gives the conversation back to the bot with the status open. true sets it to closed."
+
+    AgentEvent:
+      type: object
+      description: "One event on the agent stream. It uses the same envelope as the events published inside the platform."
+      required: [event_id, event_type, occurred_at, trace_id, data]
+      properties:
+        event_id:
+          type: string
+          format: uuid
+        event_type:
+          type: string
+          enum: [message.created, handoff.updated]
+          description: "message.created means a message was added to the conversation. handoff.updated means the handover changed."
+        occurred_at:
+          type: string
+          format: date-time
+        trace_id:
+          type: string
+        data:
+          description: "A Message for message.created, a Handoff for handoff.updated."
+          oneOf:
+            - $ref: '#/components/schemas/Message'
+            - $ref: '#/components/schemas/Handoff'
+
+    AgentEventStream:
+      type: string
+      description: "Server-Sent Events text. Each event has an event line with the event_type, an id line with a counter and a data line with one AgentEvent object as JSON."
+      x-event-schema:
+        $ref: '#/components/schemas/AgentEvent'
+
+    FeedbackRequest:
+      type: object
+      required: [rating]
+      properties:
+        rating:
+          type: string
+          enum: [up, down]
+        reason_code:
+          type: string
+          enum: [incorrect, not_helpful, too_slow, other]
+          description: "Why, for a down rating."
+
+    Feedback:
+      type: object
+      description: "A thumbs up or down on one bot reply."
+      required: [id, message_id, user_id, rating, reason_code, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        message_id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+        rating:
+          type: string
+          enum: [up, down]
+        reason_code:
+          type: [string, "null"]
+          enum: [incorrect, not_helpful, too_slow, other, null]
+        created_at:
+          type: string
+          format: date-time
+      examples:
+        - id: "01940a71-8d98-7acc-94f5-b1c2d3e4f5a6"
+          message_id: "01940a6e-4b17-7e44-9c7d-3f4a5b6c7d8e"
+          user_id: "0193f000-5a65-7d99-a1c2-8e9fa0b1c2d3"
+          rating: up
+          reason_code: null
+          created_at: "2025-03-11T09:02:30Z"
+
+    UsageWindow:
+      type: object
+      description: "One token budget and how much of it is used."
+      required: [used_tokens, limit_tokens, remaining_tokens, resets_at]
+      properties:
+        used_tokens:
+          type: integer
+          minimum: 0
+        limit_tokens:
+          type: integer
+          minimum: 0
+        remaining_tokens:
+          type: integer
+          minimum: 0
+          description: "What is left. Never below 0."
+        resets_at:
+          type: string
+          format: date-time
+          description: "When the count starts again."
+
+    Usage:
+      type: object
+      description: "How much of the token budget the signed-in customer has used."
+      required: [plan, messages_per_minute, daily, monthly]
+      properties:
+        plan:
+          type: string
+          description: "The plan code."
+        messages_per_minute:
+          type: integer
+          description: "The speed limit for this plan."
+        daily:
+          $ref: '#/components/schemas/UsageWindow'
+        monthly:
+          $ref: '#/components/schemas/UsageWindow'
+      examples:
+        - plan: standard
+          messages_per_minute: 10
+          daily:
+            used_tokens: 6120
+            limit_tokens: 20000
+            remaining_tokens: 13880
+            resets_at: "2025-03-12T00:00:00Z"
+          monthly:
+            used_tokens: 84250
+            limit_tokens: 300000
+            remaining_tokens: 215750
+            resets_at: "2025-04-01T00:00:00Z"
+
+    Document:
+      type: object
+      description: "One knowledge document, such as a policy."
+      required: [id, title, doc_type, locale, status, current_version_id, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+          minLength: 3
+          maxLength: 200
+        doc_type:
+          type: string
+          enum: [policy, faq, guide]
+        locale:
+          $ref: '#/components/schemas/Locale'
+        status:
+          type: string
+          enum: [draft, active, archived]
+          description: "draft means uploaded but the first version is not indexed yet. active documents are used for answers. archived documents are kept but no longer used."
+        current_version_id:
+          type: [string, "null"]
+          format: uuid
+          description: "The version answers are built from right now. Null until the first version has been indexed."
+        created_at:
+          type: string
+          format: date-time
+      examples:
+        - id: "01940a10-2e43-7b77-8fa0-6c7d8e9fa0b1"
+          title: "Returns Policy - Electronics"
+          doc_type: policy
+          locale: en-IN
+          status: active
+          current_version_id: "01940a70-3f54-7c88-90b1-7d8e9fa0b1c2"
+          created_at: "2024-11-04T08:20:00Z"
+
+    DocumentVersion:
+      type: object
+      description: "One uploaded file of a document."
+      required:
+        - id
+        - document_id
+        - version_no
+        - storage_uri
+        - checksum_sha256
+        - ingest_status
+        - effective_from
+        - created_at
+      properties:
+        id:
+          type: string
+          format: uuid
+        document_id:
+          type: string
+          format: uuid
+        version_no:
+          type: integer
+          minimum: 1
+        storage_uri:
+          type: string
+          description: "Where the original file is kept in the kb-documents bucket."
+        checksum_sha256:
+          type: string
+          minLength: 64
+          maxLength: 64
+          description: "A 64-character fingerprint of the file."
+        ingest_status:
+          type: string
+          enum: [pending, processing, indexed, failed]
+        effective_from:
+          type: string
+          format: date-time
+          description: "The moment from which this version is the valid policy."
+        created_at:
+          type: string
+          format: date-time
+      examples:
+        - id: "01940a70-3f54-7c88-90b1-7d8e9fa0b1c2"
+          document_id: "01940a10-2e43-7b77-8fa0-6c7d8e9fa0b1"
+          version_no: 3
+          storage_uri: "s3://kb-documents/01940a10-2e43-7b77-8fa0-6c7d8e9fa0b1/v3.pdf"
+          checksum_sha256: "9f2b6c1d4e7a8b3c5d0e1f2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e"
+          ingest_status: indexed
+          effective_from: "2025-03-01T00:00:00Z"
+          created_at: "2025-02-27T11:30:00Z"
+
+    DocumentDetail:
+      description: "A document together with every version, newest first."
+      allOf:
+        - $ref: '#/components/schemas/Document'
+        - type: object
+          required: [versions]
+          properties:
+            versions:
+              type: array
+              items:
+                $ref: '#/components/schemas/DocumentVersion'
+
+    DocumentList:
+      type: object
+      required: [data, next_cursor, has_more]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Document'
+        next_cursor:
+          type: [string, "null"]
+        has_more:
+          type: boolean
+
+    DocumentUpload:
+      type: object
+      description: "Form fields of the multipart upload of a new document."
+      required: [file, title, doc_type, locale]
+      properties:
+        file:
+          type: string
+          contentMediaType: application/octet-stream
+          description: "A PDF, HTML or Markdown file of at most 20 MB."
+        title:
+          type: string
+          minLength: 3
+          maxLength: 200
+        doc_type:
+          type: string
+          enum: [policy, faq, guide]
+        locale:
+          $ref: '#/components/schemas/Locale'
+        effective_from:
+          type: string
+          format: date-time
+          description: "When the content becomes valid. Default is now."
+
+    DocumentVersionUpload:
+      type: object
+      description: "Form fields of the multipart upload of a new version."
+      required: [file]
+      properties:
+        file:
+          type: string
+          contentMediaType: application/octet-stream
+          description: "The new PDF, HTML or Markdown file of at most 20 MB."
+        title:
+          type: string
+          minLength: 3
+          maxLength: 200
+          description: "A new title, if the name should change."
+        effective_from:
+          type: string
+          format: date-time
+          description: "When the new content becomes valid. Default is now."
+
+    ReindexRequest:
+      type: object
+      description: "The whole body is optional."
+      properties:
+        reason:
+          type: string
+          maxLength: 500
+          description: "Why. Saved in audit_log."
+
+    CacheScopeStats:
+      type: object
+      description: "Cache counts for one scope, which is one locale and one intent."
+      required: [locale, intent, entries_active, lookups, hits, hit_rate]
+      properties:
+        locale:
+          $ref: '#/components/schemas/Locale'
+        intent:
+          type: string
+          enum: [policy_question, how_to]
+        entries_active:
+          type: integer
+          minimum: 0
+        lookups:
+          type: integer
+          minimum: 0
+        hits:
+          type: integer
+          minimum: 0
+        hit_rate:
+          type: number
+          minimum: 0
+          maximum: 1
+
+    CacheStats:
+      type: object
+      description: "The health of the semantic cache."
+      required:
+        - enabled
+        - threshold
+        - ttl_seconds
+        - window
+        - entries_active
+        - lookups
+        - hits
+        - hit_rate
+        - invalidated
+        - expired
+        - by_scope
+        - generated_at
+      properties:
+        enabled:
+          type: boolean
+          description: "The value of the flag cache.semantic.enabled."
+        threshold:
+          type: number
+          description: "The value of the flag cache.semantic.threshold."
+        ttl_seconds:
+          type: integer
+          description: "The value of the flag cache.semantic.ttl_seconds."
+        window:
+          type: string
+          enum: ["1h", "24h", "7d"]
+          description: "The period the counts cover."
+        entries_active:
+          type: integer
+          minimum: 0
+          description: "Saved answers that can be served right now."
+        lookups:
+          type: integer
+          minimum: 0
+          description: "How many times the cache was searched in the window."
+        hits:
+          type: integer
+          minimum: 0
+          description: "How many of those searches found an answer."
+        hit_rate:
+          type: number
+          minimum: 0
+          maximum: 1
+          description: "hits divided by lookups."
+        invalidated:
+          type: integer
+          minimum: 0
+          description: "Entries cleared in the window because a source document changed or an admin cleared them."
+        expired:
+          type: integer
+          minimum: 0
+          description: "Entries that reached their time to live in the window."
+        by_scope:
+          type: array
+          items:
+            $ref: '#/components/schemas/CacheScopeStats'
+        generated_at:
+          type: string
+          format: date-time
+      examples:
+        - enabled: true
+          threshold: 0.9
+          ttl_seconds: 86400
+          window: "24h"
+          entries_active: 1840
+          lookups: 20400
+          hits: 7140
+          hit_rate: 0.35
+          invalidated: 42
+          expired: 610
+          by_scope:
+            - locale: en-IN
+              intent: policy_question
+              entries_active: 1020
+              lookups: 11200
+              hits: 4256
+              hit_rate: 0.38
+            - locale: en-IN
+              intent: how_to
+              entries_active: 540
+              lookups: 6100
+              hits: 1952
+              hit_rate: 0.32
+            - locale: hi-IN
+              intent: policy_question
+              entries_active: 190
+              lookups: 2000
+              hits: 640
+              hit_rate: 0.32
+            - locale: hi-IN
+              intent: how_to
+              entries_active: 90
+              lookups: 1100
+              hits: 292
+              hit_rate: 0.27
+          generated_at: "2025-03-11T12:00:00Z"
+
+    CacheInvalidateRequest:
+      type: object
+      description: "What to clear from the semantic cache. document_id is needed when target is document. locale and intent are needed when target is scope."
+      required: [target, reason]
+      properties:
+        target:
+          type: string
+          enum: [document, scope, all]
+          description: "document clears answers built from one document. scope clears one locale and intent. all clears everything."
+        document_id:
+          type: string
+          format: uuid
+        locale:
+          $ref: '#/components/schemas/Locale'
+        intent:
+          type: string
+          enum: [policy_question, how_to]
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 500
+          description: "Why. Saved in audit_log."
+
+    CacheInvalidateAccepted:
+      type: object
+      required: [event_id, target, status, matched_entries]
+      properties:
+        event_id:
+          type: string
+          format: uuid
+          description: "The ID of the cache.invalidate event that was published."
+        target:
+          type: string
+          enum: [document, scope, all]
+        status:
+          type: string
+          enum: [queued]
+        matched_entries:
+          type: integer
+          minimum: 0
+          description: "How many saved answers matched when the request was received."
+      examples:
+        - event_id: "01940b41-0c1d-7e2f-8a3b-4c5d6e7f8a9b"
+          target: document
+          status: queued
+          matched_entries: 37
+
+    FeatureFlag:
+      type: object
+      description: "One switch or tunable value."
+      required: [key, value, description, updated_by, updated_at]
+      properties:
+        key:
+          type: string
+        value:
+          type: [boolean, number, string]
+          description: "The current value."
+        description:
+          type: string
+        updated_by:
+          type: [string, "null"]
+          format: uuid
+          description: "The admin who last changed it. Null if it still has its default."
+        updated_at:
+          type: string
+          format: date-time
+      examples:
+        - key: cache.semantic.threshold
+          value: 0.92
+          description: "similarity needed for a hit"
+          updated_by: "0193f002-7c87-7fbb-83e4-a0b1c2d3e4f5"
+          updated_at: "2025-03-11T12:10:00Z"
+
+    FeatureFlagList:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/FeatureFlag'
+
+    UpdateFlagRequest:
+      type: object
+      required: [value]
+      properties:
+        value:
+          type: [boolean, number, string]
+          description: "The new value. It must be the same kind of value as the flag's default."
+        reason:
+          type: string
+          maxLength: 500
+          description: "Why. Saved in audit_log."
+
+    UsageTotals:
+      type: object
+      description: "Sums over the whole date range."
+      required: [messages, prompt_tokens, completion_tokens, cost_inr, cost_per_message_inr]
+      properties:
+        messages:
+          type: integer
+          minimum: 0
+        prompt_tokens:
+          type: integer
+          minimum: 0
+        completion_tokens:
+          type: integer
+          minimum: 0
+        cost_inr:
+          type: string
+          description: "Decimal string in rupees."
+        cost_per_message_inr:
+          type: string
+          description: "Decimal string in rupees."
+
+    UsageByDay:
+      type: object
+      required: [usage_date, messages, prompt_tokens, completion_tokens, cost_inr]
+      properties:
+        usage_date:
+          type: string
+          format: date
+        messages:
+          type: integer
+          minimum: 0
+        prompt_tokens:
+          type: integer
+          minimum: 0
+        completion_tokens:
+          type: integer
+          minimum: 0
+        cost_inr:
+          type: string
+          description: "Decimal string in rupees."
+
+    UsageByTier:
+      type: object
+      description: "T2 has no row, because the cost of sorting is counted under the tier that finally answered."
+      required: [tier, messages, share, cost_inr]
+      properties:
+        tier:
+          $ref: '#/components/schemas/RouteTier'
+        messages:
+          type: integer
+          minimum: 0
+        share:
+          type: number
+          minimum: 0
+          maximum: 1
+          description: "Part of all messages in the range."
+        cost_inr:
+          type: string
+          description: "Decimal string in rupees."
+
+    SpendSummary:
+      type: object
+      description: "The budget picture right now. All values are decimal strings in rupees."
+      required:
+        - today_inr
+        - daily_alert_inr
+        - daily_hard_cap_inr
+        - month_to_date_inr
+        - monthly_budget_inr
+      properties:
+        today_inr:
+          type: string
+          description: "AI spend so far today, read live from the Redis spend counter."
+        daily_alert_inr:
+          type: string
+          description: "The value of the flag spend.daily_alert_inr."
+        daily_hard_cap_inr:
+          type: string
+          description: "The value of the flag spend.daily_hard_cap_inr."
+        month_to_date_inr:
+          type: string
+        monthly_budget_inr:
+          type: string
+          description: "The monthly AI budget of target SLO-4."
+
+    AdminUsage:
+      type: object
+      description: "Usage and spend summary for a date range."
+      required: [from, to, totals, by_day, by_tier, spend]
+      properties:
+        from:
+          type: string
+          format: date
+        to:
+          type: string
+          format: date
+        totals:
+          $ref: '#/components/schemas/UsageTotals'
+        by_day:
+          type: array
+          items:
+            $ref: '#/components/schemas/UsageByDay'
+        by_tier:
+          type: array
+          items:
+            $ref: '#/components/schemas/UsageByTier'
+        spend:
+          $ref: '#/components/schemas/SpendSummary'
+      examples:
+        - from: "2025-03-10"
+          to: "2025-03-11"
+          totals:
+            messages: 99930
+            prompt_tokens: 157713000
+            completion_tokens: 38764000
+            cost_inr: "14805.90"
+            cost_per_message_inr: "0.15"
+          by_day:
+            - usage_date: "2025-03-10"
+              messages: 49810
+              prompt_tokens: 78203000
+              completion_tokens: 19120000
+              cost_inr: "7385.40"
+            - usage_date: "2025-03-11"
+              messages: 50120
+              prompt_tokens: 79510000
+              completion_tokens: 19644000
+              cost_inr: "7420.50"
+          by_tier:
+            - tier: T0
+              messages: 7994
+              share: 0.08
+              cost_inr: "0.00"
+            - tier: T1
+              messages: 29979
+              share: 0.30
+              cost_inr: "310.40"
+            - tier: T3
+              messages: 46967
+              share: 0.47
+              cost_inr: "5901.90"
+            - tier: T4
+              messages: 8994
+              share: 0.09
+              cost_inr: "8593.60"
+            - tier: T5
+              messages: 5996
+              share: 0.06
+              cost_inr: "0.00"
+          spend:
+            today_inr: "3120.75"
+            daily_alert_inr: "8000.00"
+            daily_hard_cap_inr: "12000.00"
+            month_to_date_inr: "81240.10"
+            monthly_budget_inr: "300000.00"
+
+    Health:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+
+    Readiness:
+      type: object
+      required: [status, checks]
+      properties:
+        status:
+          type: string
+          enum: [ready, not_ready]
+        checks:
+          type: object
+          description: "One entry per dependency."
+          required: [postgres, redis, vector-db, kafka, model-gateway]
+          properties:
+            postgres:
+              type: string
+              enum: [ok, fail]
+            redis:
+              type: string
+              enum: [ok, fail]
+            vector-db:
+              type: string
+              enum: [ok, fail]
+            kafka:
+              type: string
+              enum: [ok, fail]
+            model-gateway:
+              type: string
+              enum: [ok, fail]
+
+    MetaEvent:
+      type: object
+      description: "Data of the meta event. Sent when the reply starts."
+      required: [message_id, route_tier, cache_hit]
+      properties:
+        message_id:
+          type: string
+          format: uuid
+          description: "ID of the reply. Keep it for feedback."
+        route_tier:
+          $ref: '#/components/schemas/RouteTier'
+        cache_hit:
+          type: boolean
+
+    TokenEvent:
+      type: object
+      description: "Data of the token event. Sent each time a piece of text is released. The text has already passed the output guardrails."
+      required: [text]
+      properties:
+        text:
+          type: string
+          description: "Add it to the end of what is already on screen."
+
+    ToolEvent:
+      type: object
+      description: "Data of the tool event. Sent when a commerce system is being called."
+      required: [tool_name, status]
+      properties:
+        tool_name:
+          $ref: '#/components/schemas/ToolName'
+        status:
+          type: string
+          enum: [started, succeeded, failed]
+          description: "A simple status for the screen. The detailed outcome is kept in tool_calls."
+
+    ActionRequiredEvent:
+      type: object
+      description: "Data of the action_required event. Sent when the customer must confirm something."
+      required: [action_id, action_type, summary, expires_at]
+      properties:
+        action_id:
+          type: string
+          format: uuid
+        action_type:
+          type: string
+          enum: [refund]
+        summary:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+
+    HandoffEvent:
+      type: object
+      description: "Data of the handoff event. Sent when a human handover was opened."
+      required: [handoff_id, reason_code, queue_position]
+      properties:
+        handoff_id:
+          type: string
+          format: uuid
+        reason_code:
+          $ref: '#/components/schemas/HandoffReasonCode'
+        queue_position:
+          type: integer
+          minimum: 0
+          description: "1 means next. 0 means an agent already has the conversation."
+
+    DoneEvent:
+      type: object
+      description: "Data of the done event. Sent when the reply is complete."
+      required: [finish_reason, usage]
+      properties:
+        finish_reason:
+          $ref: '#/components/schemas/FinishReason'
+        usage:
+          $ref: '#/components/schemas/TokenUsage'
+
+    ErrorEvent:
+      type: object
+      description: "Data of the error event. Sent when something failed after streaming began. In version 1 the only code sent inside a stream is upstream_unavailable."
+      required: [code, message]
+      properties:
+        code:
+          $ref: '#/components/schemas/ErrorCode'
+        message:
+          type: string
+          description: "A sentence that is safe to show to the customer."
+
+    MessageStreamEvent:
+      description: "One decoded event of the send-message stream. event is the name on the event line, id is the counter on the id line and data is the JSON object on the data line."
+      oneOf:
+        - type: object
+          required: [event, id, data]
+          properties:
+            event:
+              const: meta
+            id:
+              type: integer
+            data:
+              $ref: '#/components/schemas/MetaEvent'
+        - type: object
+          required: [event, id, data]
+          properties:
+            event:
+              const: token
+            id:
+              type: integer
+            data:
+              $ref: '#/components/schemas/TokenEvent'
+        - type: object
+          required: [event, id, data]
+          properties:
+            event:
+              const: tool
+            id:
+              type: integer
+            data:
+              $ref: '#/components/schemas/ToolEvent'
+        - type: object
+          required: [event, id, data]
+          properties:
+            event:
+              const: action_required
+            id:
+              type: integer
+            data:
+              $ref: '#/components/schemas/ActionRequiredEvent'
+        - type: object
+          required: [event, id, data]
+          properties:
+            event:
+              const: handoff
+            id:
+              type: integer
+            data:
+              $ref: '#/components/schemas/HandoffEvent'
+        - type: object
+          required: [event, id, data]
+          properties:
+            event:
+              const: done
+            id:
+              type: integer
+            data:
+              $ref: '#/components/schemas/DoneEvent'
+        - type: object
+          required: [event, id, data]
+          properties:
+            event:
+              const: error
+            id:
+              type: integer
+            data:
+              $ref: '#/components/schemas/ErrorEvent'
+
+    MessageEventStream:
+      type: string
+      description: "Server-Sent Events text. Decoded, it is a sequence of MessageStreamEvent items, with heartbeat comment lines in between."
+      x-event-schema:
+        $ref: '#/components/schemas/MessageStreamEvent'
+
+  responses:
+    ValidationError:
+      description: "400 validation_error. The request body, a parameter or a required header is wrong."
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: "https://chat.example.com/problems/validation_error"
+            title: Validation error
+            status: 400
+            code: validation_error
+            detail: "Field 'content' must be between 1 and 2,000 characters. You sent 2,350."
+            trace_id: "7c9e2a41d5b84f0e9a3b6c1d2e4f5a60"
+
+    Unauthenticated:
+      description: "401 unauthenticated. The access token is missing or has expired."
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+        WWW-Authenticate:
+          $ref: '#/components/headers/WWW-Authenticate'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: "https://chat.example.com/problems/unauthenticated"
+            title: Not signed in
+            status: 401
+            code: unauthenticated
+            detail: "The access token is missing or has expired. Refresh the token or sign in again."
+            trace_id: "0f3a6b9c2d5e4817a4b7c0d3e6f90a1b"
+
+    Forbidden:
+      description: "403 forbidden. The caller's role may not do this."
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: "https://chat.example.com/problems/forbidden"
+            title: Not allowed
+            status: 403
+            code: forbidden
+            detail: "This endpoint needs the role platform_admin. Your token does not have it."
+            trace_id: "5a8d1c4f7b2e4093b6c9d2e5f8a1b4c7"
+
+    NotFound:
+      description: "404 not_found. No such resource exists for this user. The same reply is given for an ID that belongs to another user."
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: "https://chat.example.com/problems/not_found"
+            title: Not found
+            status: 404
+            code: not_found
+            detail: "No conversation with this ID exists for the signed-in user."
+            trace_id: "b1e4a7d0c3f6492c8e5b2a9d6c3f0e7b"
+
+    Conflict:
+      description: "409 conflict. The action was already confirmed or has expired, or the request no longer fits the state of the thing it targets."
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: "https://chat.example.com/problems/conflict"
+            title: Conflict
+            status: 409
+            code: conflict
+            detail: "This action expired at 2025-03-11T09:20:20Z and can no longer be confirmed. Ask for the refund again to get a new one."
+            trace_id: "d7c0b3a6e9f24185a2d5c8b1e4f7a0d3"
+
+    InputBlocked:
+      description: "422 input_blocked. The input guardrail refused the message. Show the detail text as the bot's answer."
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: "https://chat.example.com/problems/input_blocked"
+            title: Message blocked
+            status: 422
+            code: input_blocked
+            detail: "Sorry, I cannot help with that request. I can help with orders, returns, refunds, shipping, payments and your account."
+            trace_id: "3e6f9a2c5d8b4170b3e6c9f2a5d8b1e4"
+
+    RateLimited:
+      description: "429 rate_limited. Too many messages. Wait for the number of seconds in Retry-After, then retry with the same Idempotency-Key."
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+        Retry-After:
+          $ref: '#/components/headers/Retry-After'
+        RateLimit-Limit:
+          $ref: '#/components/headers/RateLimit-Limit'
+        RateLimit-Remaining:
+          $ref: '#/components/headers/RateLimit-Remaining'
+        RateLimit-Reset:
+          $ref: '#/components/headers/RateLimit-Reset'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: "https://chat.example.com/problems/rate_limited"
+            title: Too many messages
+            status: 429
+            code: rate_limited
+            detail: "You are sending messages too quickly. Please wait 30 seconds."
+            trace_id: "9b2e5a8d1c4f4706a9c2e5b8d1f4a7c0"
+
+    QuotaExceeded:
+      description: "429 quota_exceeded. The daily or monthly token budget is used up. There is no Retry-After header. Do not retry automatically."
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: "https://chat.example.com/problems/quota_exceeded"
+            title: Usage budget used up
+            status: 429
+            code: quota_exceeded
+            detail: "You have used all 20,000 tokens of today's budget. It resets at 2025-03-12T00:00:00Z. You can still ask to talk to a person."
+            trace_id: "c4f7a0d3b6e9425c8f1b4e7a0d3c6f9b"
+
+    RateLimitedOrQuotaExceeded:
+      description: "HTTP 429 with one of two codes. rate_limited means too many messages in a minute and comes with Retry-After. quota_exceeded means the daily or monthly token budget is used up and has no Retry-After. Read the code field to tell them apart."
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+        Retry-After:
+          $ref: '#/components/headers/Retry-After'
+        RateLimit-Limit:
+          $ref: '#/components/headers/RateLimit-Limit'
+        RateLimit-Remaining:
+          $ref: '#/components/headers/RateLimit-Remaining'
+        RateLimit-Reset:
+          $ref: '#/components/headers/RateLimit-Reset'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          examples:
+            rateLimited:
+              summary: "Too many messages in one minute"
+              value:
+                type: "https://chat.example.com/problems/rate_limited"
+                title: Too many messages
+                status: 429
+                code: rate_limited
+                detail: "You are sending messages too quickly. Please wait 30 seconds."
+                trace_id: "9b2e5a8d1c4f4706a9c2e5b8d1f4a7c0"
+            quotaExceeded:
+              summary: "Token budget used up"
+              value:
+                type: "https://chat.example.com/problems/quota_exceeded"
+                title: Usage budget used up
+                status: 429
+                code: quota_exceeded
+                detail: "You have used all 20,000 tokens of today's budget. It resets at 2025-03-12T00:00:00Z. You can still ask to talk to a person."
+                trace_id: "c4f7a0d3b6e9425c8f1b4e7a0d3c6f9b"
+
+    UpstreamUnavailable:
+      description: "503 upstream_unavailable. The AI providers or a commerce system cannot be reached."
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/X-Request-Id'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          example:
+            type: "https://chat.example.com/problems/upstream_unavailable"
+            title: Service temporarily unavailable
+            status: 503
+            code: upstream_unavailable
+            detail: "The refund system cannot be reached right now. No refund was made. Please try again in a moment."
+            trace_id: "e8b1d4a7c0f3496e9b2d5a8c1f4e7b0a"
