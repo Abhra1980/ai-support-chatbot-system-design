@@ -9,6 +9,10 @@ __pycache__/
 *.pyc
 .pytest_cache/
 
+# Word files are working drafts and stay out of the repository
+*.docx
+*.doc
+
 # Local data of the MVP
 *.db
 *.db-wal

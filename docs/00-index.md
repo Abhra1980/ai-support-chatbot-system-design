@@ -114,6 +114,9 @@ flowchart LR
 | 16 | [16-architecture-decision-records.md](16-architecture-decision-records.md) | 22 decision records with options and reasons | 14 |
 | – | [diagrams/ARCHITECTURE.md](diagrams/ARCHITECTURE.md) | **Architecture diagram file:** 7 plain-text diagrams | text |
 | – | [../mvp/README.md](../mvp/README.md) | **Working MVP:** a small version of the system that runs on one laptop, with tests | 1 |
+| – | [App walkthrough](../presentations/App-Walkthrough-Presentation.pdf) | **Presentation:** one customer followed through nine steps of the running MVP, with screenshots | 12 slides |
+| – | [AI system design](../presentations/AI-System-Design-Presentation.pdf) | **Presentation:** the whole system at a glance and its eight parts | 20 slides |
+| – | [Study guide](../study-guide/AI-System-Design-Study-Guide.pdf) | **Study guide:** the whole topic in plain language, with colour diagrams | 28 pages |
 
 ## Reading order
 
@@ -130,6 +133,8 @@ Pick the path that matches why you are here.
 | Planning the work | [PRD](PRD.md) → 01 → 15 → 16 |
 | Deciding what the product must do | [PRD](PRD.md) → 01 → 14 |
 | Wanting to see it run | [../mvp/README.md](../mvp/README.md) → 06 → 08 |
+| Explaining it to someone else | [App walkthrough](../presentations/App-Walkthrough-Presentation.pdf) → [AI system design](../presentations/AI-System-Design-Presentation.pdf) |
+| Learning the topic from the start | [Study guide](../study-guide/AI-System-Design-Study-Guide.pdf) → 00 → 01 |
 | Checking one name or number | [_canonical-reference.md](_canonical-reference.md) |
 
 How the documents build on each other:
@@ -179,4 +184,6 @@ The full list with identifiers SLO-1 to SLO-7 is in the [canonical reference](_c
 - [03 · Low-level design](03-lld-low-level-design.md)
 - [Architecture diagrams](diagrams/ARCHITECTURE.md)
 - [Working MVP](../mvp/README.md)
+- [Presentations](../presentations)
+- [Study guide](../study-guide/AI-System-Design-Study-Guide.pdf)
 - [Canonical reference](_canonical-reference.md)

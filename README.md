@@ -1,6 +1,6 @@
 # AI Support Chatbot · System Design
 
-A complete, plain-language design package for a production customer-support chatbot at an online shopping company, together with a small working version (MVP) that runs on one laptop.
+A complete, plain-language design package for a production customer-support chatbot at an online shopping company, together with a small working version (MVP) that runs on one laptop, two presentations and a study guide.
 
 A chatbot demo that works on one laptop is not a product. Calling an AI model is the easy part. This repository designs everything that has to be built **around** the model so that 10,000 customers can rely on it: a safe front door, safety checks, a memory for repeated questions, always-fresh knowledge, a handover to people, a smart router, a backup AI provider and a dashboard that watches it all.
 
@@ -91,6 +91,16 @@ python3 -m venv .venv                      # Python 3.11 or newer
 
 It comes with 126 automated tests (`.venv/bin/python -m pytest`). The [MVP guide](mvp/README.md) lists what is real, what is a stand-in and where each stage lives in the code.
 
+## Presentations and study guide
+
+Three PDFs for reading or for presenting to others.
+
+| File | What it is | Length |
+|---|---|---|
+| [App walkthrough](presentations/App-Walkthrough-Presentation.pdf) | Follows one customer through nine steps of the running MVP, with screenshots and talking points | 12 slides |
+| [AI system design](presentations/AI-System-Design-Presentation.pdf) | Why a demo is not a product, the whole system at a glance, then the eight parts with their problem, fix and picture | 20 slides |
+| [Study guide](study-guide/AI-System-Design-Study-Guide.pdf) | The whole topic in plain language, with colour diagrams | 28 pages |
+
 ## Documents
 
 Start with the [package index](docs/00-index.md).
@@ -137,6 +147,7 @@ Start with the [package index](docs/00-index.md).
 - Values marked **(A)** are starting assumptions to confirm before launch.
 - If two documents disagree, the [canonical reference](docs/_canonical-reference.md) is right.
 - To see the design in action, run the [MVP](mvp/README.md).
+- To explain it to someone else, use the [presentations](presentations).
 
 ## Repository layout
 
@@ -166,11 +177,16 @@ Start with the [package index](docs/00-index.md).
 │   ├── openapi.yaml
 │   └── diagrams
 │       └── ARCHITECTURE.md
-└── mvp
-    ├── README.md
-    ├── requirements.txt
-    ├── chat_api          the service (pipeline, guardrails, cache, router, gateway)
-    ├── data              demo orders, products and help documents
-    ├── web               customer chat, agent console and admin screens
-    └── tests             126 automated tests
+├── mvp
+│   ├── README.md
+│   ├── requirements.txt
+│   ├── chat_api          the service (pipeline, guardrails, cache, router, gateway)
+│   ├── data              demo orders, products and help documents
+│   ├── web               customer chat, agent console and admin screens
+│   └── tests             126 automated tests
+├── presentations
+│   ├── AI-System-Design-Presentation.pdf
+│   └── App-Walkthrough-Presentation.pdf
+└── study-guide
+    └── AI-System-Design-Study-Guide.pdf
 ```
