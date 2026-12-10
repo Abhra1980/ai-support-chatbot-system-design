@@ -1,0 +1,11 @@
+# The service
+fastapi>=0.166
+uvicorn>=0.56
+
+# The tests
+pytest>=9.2
+pytest-asyncio>=1.5
+httpx2>=2.18
+
+# Optional: only needed when MVP_LLM_PROVIDER=anthropic (real models instead of the built-in stand-in)
+# anthropic>=2.19

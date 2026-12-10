@@ -1,0 +1,12 @@
+[
+  {"file": "returns-electronics.md", "title": "Returns Policy - Electronics", "doc_type": "policy", "locale": "en-IN"},
+  {"file": "returns-fashion.md", "title": "Returns Policy - Fashion", "doc_type": "policy", "locale": "en-IN"},
+  {"file": "returns-home.md", "title": "Returns Policy - Home and Kitchen", "doc_type": "policy", "locale": "en-IN"},
+  {"file": "shipping.md", "title": "Shipping and Delivery", "doc_type": "policy", "locale": "en-IN"},
+  {"file": "payments.md", "title": "Payments", "doc_type": "faq", "locale": "en-IN"},
+  {"file": "refunds-faq.md", "title": "Refunds FAQ", "doc_type": "faq", "locale": "en-IN"},
+  {"file": "cancellation.md", "title": "Order Cancellation", "doc_type": "policy", "locale": "en-IN"},
+  {"file": "warranty.md", "title": "Warranty", "doc_type": "policy", "locale": "en-IN"},
+  {"file": "how-to-return.md", "title": "How to Return an Item", "doc_type": "guide", "locale": "en-IN"},
+  {"file": "account-help.md", "title": "Account Help", "doc_type": "guide", "locale": "en-IN"}
+]

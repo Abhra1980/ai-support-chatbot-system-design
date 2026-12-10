@@ -1,6 +1,6 @@
 # AI Support Chatbot · System Design
 
-A complete, plain-language design package for a production customer-support chatbot at an online shopping company.
+A complete, plain-language design package for a production customer-support chatbot at an online shopping company, together with a small working version (MVP) that runs on one laptop.
 
 A chatbot demo that works on one laptop is not a product. Calling an AI model is the easy part. This repository designs everything that has to be built **around** the model so that 10,000 customers can rely on it: a safe front door, safety checks, a memory for repeated questions, always-fresh knowledge, a handover to people, a smart router, a backup AI provider and a dashboard that watches it all.
 
@@ -72,6 +72,25 @@ A question passes the front door, a safety check and the cache before any AI mod
 | 7 · Model gateway | A provider outage or a rush of traffic | One switchboard with a backup provider and a queue |
 | 8 · Observability | Problems that nobody notices | Dashboards and alerts on speed, tokens, cost and quality |
 
+## Working MVP
+
+The [`mvp`](mvp/README.md) folder holds a small version of the system that really runs. It needs no account, no key and no internet. A rule-based stand-in plays the AI model, so every part around the model can be tried and tested: the speed limit, the guardrails, the cache, the router, the refund confirmation, the handover to a person and the backup provider.
+
+```bash
+cd mvp
+python3 -m venv .venv                      # Python 3.11 or newer
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python -m chat_api               # then open http://127.0.0.1:8000
+```
+
+| Screen | What it shows |
+|---|---|
+| Customer chat | The conversation, plus a panel that shows every stage the message passed through |
+| Agent console | The queue of customers waiting for a person, most urgent first |
+| Admin | Usage and spend, cache numbers, a pretend-outage switch, feature flags and the help documents |
+
+It comes with 126 automated tests (`.venv/bin/python -m pytest`). The [MVP guide](mvp/README.md) lists what is real, what is a stand-in and where each stage lives in the code.
+
 ## Documents
 
 Start with the [package index](docs/00-index.md).
@@ -117,33 +136,41 @@ Start with the [package index](docs/00-index.md).
 - Diagrams are written in Mermaid and render directly on GitHub. Each part of the system keeps the same colour in every diagram.
 - Values marked **(A)** are starting assumptions to confirm before launch.
 - If two documents disagree, the [canonical reference](docs/_canonical-reference.md) is right.
+- To see the design in action, run the [MVP](mvp/README.md).
 
 ## Repository layout
 
 ```
 .
 ├── README.md
-└── docs
-    ├── 00-index.md
-    ├── _canonical-reference.md
-    ├── PRD.md
-    ├── 01-vision-and-scope.md
-    ├── 02-hld-high-level-design.md
-    ├── 03-lld-low-level-design.md
-    ├── 04-data-architecture-and-erd.md
-    ├── 05-database-schema-dictionary.md
-    ├── 06-api-specification.md
-    ├── 07-data-flow-diagrams.md
-    ├── 08-sequence-diagrams.md
-    ├── 09-traffic-management-and-capacity.md
-    ├── 10-ai-ml-architecture.md
-    ├── 11-security-architecture.md
-    ├── 12-frontend-architecture.md
-    ├── 13-deployment-and-infrastructure.md
-    ├── 14-non-functional-requirements.md
-    ├── 15-implementation-roadmap.md
-    ├── 16-architecture-decision-records.md
-    ├── openapi.yaml
-    └── diagrams
-        └── ARCHITECTURE.md
+├── docs
+│   ├── 00-index.md
+│   ├── _canonical-reference.md
+│   ├── PRD.md
+│   ├── 01-vision-and-scope.md
+│   ├── 02-hld-high-level-design.md
+│   ├── 03-lld-low-level-design.md
+│   ├── 04-data-architecture-and-erd.md
+│   ├── 05-database-schema-dictionary.md
+│   ├── 06-api-specification.md
+│   ├── 07-data-flow-diagrams.md
+│   ├── 08-sequence-diagrams.md
+│   ├── 09-traffic-management-and-capacity.md
+│   ├── 10-ai-ml-architecture.md
+│   ├── 11-security-architecture.md
+│   ├── 12-frontend-architecture.md
+│   ├── 13-deployment-and-infrastructure.md
+│   ├── 14-non-functional-requirements.md
+│   ├── 15-implementation-roadmap.md
+│   ├── 16-architecture-decision-records.md
+│   ├── openapi.yaml
+│   └── diagrams
+│       └── ARCHITECTURE.md
+└── mvp
+    ├── README.md
+    ├── requirements.txt
+    ├── chat_api          the service (pipeline, guardrails, cache, router, gateway)
+    ├── data              demo orders, products and help documents
+    ├── web               customer chat, agent console and admin screens
+    └── tests             126 automated tests
 ```

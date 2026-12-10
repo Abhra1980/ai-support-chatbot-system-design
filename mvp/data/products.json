@@ -1,0 +1,9 @@
+[
+  {"sku": "SKU-PH-128", "name": "Smartphone (128 GB)", "aliases": ["smartphone", "smart phone", "phone", "mobile"], "price_inr": 18999, "in_stock": true},
+  {"sku": "SKU-EB-001", "name": "Wireless earbuds", "aliases": ["earbuds", "ear buds", "earphones"], "price_inr": 1499, "in_stock": true},
+  {"sku": "SKU-SP-010", "name": "Bluetooth speaker", "aliases": ["speaker"], "price_inr": 2499, "in_stock": true},
+  {"sku": "SKU-SH-042", "name": "Running shoes", "aliases": ["shoes", "sneakers"], "price_inr": 3299, "in_stock": false},
+  {"sku": "SKU-MG-750", "name": "Mixer grinder", "aliases": ["mixer", "grinder"], "price_inr": 3299, "in_stock": true},
+  {"sku": "SKU-TO-002", "name": "Pop-up toaster", "aliases": ["toaster"], "price_inr": 1299, "in_stock": true},
+  {"sku": "SKU-LT-016", "name": "Laptop (16 GB)", "aliases": ["laptop", "notebook"], "price_inr": 54990, "in_stock": true}
+]

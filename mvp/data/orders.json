@@ -1,0 +1,17 @@
+[
+  {"order_id": "OD1001", "customer_id": "CUST-1001", "item": "Bluetooth speaker", "category": "electronics",
+   "total_inr": 2499, "placed_days_ago": 2, "status": "out_for_delivery", "expected_in_days": 1},
+  {"order_id": "OD1002", "customer_id": "CUST-1001", "item": "Wireless earbuds", "category": "electronics",
+   "total_inr": 1499, "placed_days_ago": 6, "status": "delivered", "delivered_days_ago": 3},
+  {"order_id": "OD1003", "customer_id": "CUST-1001", "item": "Smartphone (128 GB)", "category": "electronics",
+   "total_inr": 18999, "placed_days_ago": 9, "status": "delivered", "delivered_days_ago": 5},
+  {"order_id": "OD1004", "customer_id": "CUST-1001", "item": "Running shoes", "category": "fashion",
+   "total_inr": 3299, "placed_days_ago": 50, "status": "delivered", "delivered_days_ago": 45},
+  {"order_id": "OD1005", "customer_id": "CUST-1001", "item": "Mixer grinder and toaster", "category": "home",
+   "total_inr": 4598, "placed_days_ago": 4, "status": "partially_delivered", "expected_in_days": 2,
+   "note": "the mixer grinder has arrived and the toaster is still on its way"},
+  {"order_id": "OD2001", "customer_id": "CUST-2001", "item": "Laptop (16 GB)", "category": "electronics",
+   "total_inr": 54990, "placed_days_ago": 1, "status": "processing", "expected_in_days": 4},
+  {"order_id": "OD2002", "customer_id": "CUST-2001", "item": "Cotton shirt", "category": "fashion",
+   "total_inr": 899, "placed_days_ago": 15, "status": "delivered", "delivered_days_ago": 12}
+]

@@ -113,6 +113,7 @@ flowchart LR
 | 15 | [15-implementation-roadmap.md](15-implementation-roadmap.md) | Phased plan, timeline chart, dependencies, risks | 2 |
 | 16 | [16-architecture-decision-records.md](16-architecture-decision-records.md) | 22 decision records with options and reasons | 14 |
 | – | [diagrams/ARCHITECTURE.md](diagrams/ARCHITECTURE.md) | **Architecture diagram file:** 7 plain-text diagrams | text |
+| – | [../mvp/README.md](../mvp/README.md) | **Working MVP:** a small version of the system that runs on one laptop, with tests | 1 |
 
 ## Reading order
 
@@ -128,6 +129,7 @@ Pick the path that matches why you are here.
 | Reviewing security or privacy | 11 → 07 → 04 → 06 |
 | Planning the work | [PRD](PRD.md) → 01 → 15 → 16 |
 | Deciding what the product must do | [PRD](PRD.md) → 01 → 14 |
+| Wanting to see it run | [../mvp/README.md](../mvp/README.md) → 06 → 08 |
 | Checking one name or number | [_canonical-reference.md](_canonical-reference.md) |
 
 How the documents build on each other:
@@ -176,4 +178,5 @@ The full list with identifiers SLO-1 to SLO-7 is in the [canonical reference](_c
 - [02 · High-level design](02-hld-high-level-design.md)
 - [03 · Low-level design](03-lld-low-level-design.md)
 - [Architecture diagrams](diagrams/ARCHITECTURE.md)
+- [Working MVP](../mvp/README.md)
 - [Canonical reference](_canonical-reference.md)

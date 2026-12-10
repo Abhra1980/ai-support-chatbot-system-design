@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Admin · Shop Support Assistant</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <div id="top"></div>
+  <main class="admin">
+    <section class="panel wide">
+      <header><h2>Usage and spend</h2><span class="spacer"></span><span class="muted">last 7 days</span></header>
+      <div class="pad"><div class="tiles" id="usage-tiles"></div></div>
+      <div class="pad" style="padding-top:0"><table id="tiers"></table></div>
+    </section>
+
+    <section class="panel">
+      <header><h2>Semantic cache</h2><span class="spacer"></span>
+        <button class="btn small danger" id="clear-cache">Clear all saved answers</button></header>
+      <div class="pad"><div class="tiles" id="cache-tiles"></div></div>
+      <div class="pad" style="padding-top:0"><table id="scopes"></table></div>
+    </section>
+
+    <section class="panel">
+      <header><h2>Model gateway</h2><span class="spacer"></span><span class="muted" id="provider"></span></header>
+      <div class="pad"><table id="gateway"></table>
+        <p class="muted">Switch on a pretend outage, then send a chat message: the gateway retries once and moves to the backup. After 5 failures in 30 seconds the breaker opens and the primary is skipped for 60 seconds.</p></div>
+    </section>
+
+    <section class="panel wide">
+      <header><h2>Feature flags</h2><span class="spacer"></span><span class="muted">switches and tunable numbers, no restart needed</span></header>
+      <div class="pad"><table id="flags"></table></div>
+    </section>
+
+    <section class="panel wide">
+      <header><h2>Knowledge documents</h2><span class="spacer"></span>
+        <button class="btn small primary" id="new-doc">New document</button></header>
+      <div class="pad"><table id="documents"></table></div>
+      <div class="pad editor" id="editor" hidden>
+        <div class="row" style="margin-bottom:8px">
+          <input type="text" id="doc-title" placeholder="Title" style="flex:1; min-width:220px">
+          <select id="doc-type"><option value="policy">policy</option><option value="faq">faq</option><option value="guide">guide</option></select>
+          <span class="muted" id="doc-info"></span>
+        </div>
+        <textarea id="doc-content" spellcheck="false" placeholder="# Title&#10;&#10;## Section&#10;&#10;Write the text here. Each heading starts a new chunk."></textarea>
+        <div class="row" style="margin-top:8px">
+          <button class="btn primary" id="doc-save">Save</button>
+          <button class="btn" id="doc-reindex">Index again</button>
+          <button class="btn danger" id="doc-archive">Archive</button>
+          <button class="btn" id="doc-cancel">Close</button>
+          <span class="muted">Saving re-indexes only the sections that changed and clears the cached answers built from this document.</span>
+        </div>
+      </div>
+    </section>
+  </main>
+  <script src="/static/common.js"></script>
+  <script src="/static/admin.js"></script>
+</body>
+</html>

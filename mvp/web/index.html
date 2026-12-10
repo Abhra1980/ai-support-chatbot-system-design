@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Shop Support Assistant</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <div id="top"></div>
+  <main class="chat-layout">
+    <section class="panel">
+      <header>
+        <h2>Chat with support</h2>
+        <span class="muted" id="who"></span>
+        <span class="spacer"></span>
+        <button class="btn small human" id="human">Talk to a person</button>
+        <button class="btn small" id="fresh">New chat</button>
+      </header>
+      <div class="messages" id="messages" aria-live="polite"></div>
+      <div class="banner" id="banner" hidden></div>
+      <div class="suggestions" id="suggestions"></div>
+      <form class="composer" id="composer">
+        <input id="input" maxlength="2000" autocomplete="off" placeholder="Ask about an order, a return, a refund, shipping or payments">
+        <button class="btn primary" id="send">Send</button>
+      </form>
+    </section>
+
+    <aside class="panel">
+      <header>
+        <h2>Behind the scenes</h2>
+        <span class="spacer"></span>
+        <span class="muted" id="total"></span>
+      </header>
+      <div class="summary" id="summary" hidden></div>
+      <div class="trace" id="trace">
+        <div class="hint">Send a message to see each stage it passes through: the safety checks, the cache, the router, the handler that answers, and what it cost.</div>
+      </div>
+    </aside>
+  </main>
+  <script src="/static/common.js"></script>
+  <script src="/static/chat.js"></script>
+</body>
+</html>

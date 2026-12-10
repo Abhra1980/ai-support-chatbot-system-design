@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agent console · Shop Support Assistant</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <div id="top"></div>
+  <main class="two-col">
+    <section class="panel">
+      <header><h2>Handovers</h2><span class="spacer"></span><span class="muted" id="count"></span></header>
+      <div class="tabs">
+        <button id="tab-queued" class="on">Waiting</button>
+        <button id="tab-claimed">Mine</button>
+        <button id="tab-resolved">Done</button>
+      </div>
+      <div class="list" id="list"></div>
+    </section>
+    <section class="panel">
+      <header>
+        <h2 id="title">Pick a handover</h2>
+        <span id="tags"></span>
+        <span class="spacer"></span>
+        <button class="btn small human" id="claim" hidden>Claim</button>
+        <button class="btn small" id="back" hidden>Finish and give back to the assistant</button>
+        <button class="btn small danger" id="close" hidden>Finish and close the chat</button>
+      </header>
+      <div class="note" id="summary" hidden></div>
+      <div class="messages" id="messages"><div class="empty">Customers who need a person appear on the left. The most urgent and the longest-waiting come first.</div></div>
+      <form class="composer" id="composer" hidden>
+        <input id="input" maxlength="2000" autocomplete="off" placeholder="Reply to the customer">
+        <button class="btn primary">Send</button>
+      </form>
+    </section>
+  </main>
+  <script src="/static/common.js"></script>
+  <script src="/static/agent.js"></script>
+</body>
+</html>
